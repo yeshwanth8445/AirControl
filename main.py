@@ -3,12 +3,15 @@ import cv2
 import mediapipe as mp
 import time
 import pyautogui
+import math
 
 from mediapipe.tasks import python
 from mediapipe.tasks.python import vision
 
 
-# ---------------- MODEL INITIALIZATION ----------------
+# ==================================================
+# MODEL INITIALIZATION
+# ==================================================
 
 model_path = "hand_landmarker.task"
 
@@ -25,50 +28,67 @@ options = vision.HandLandmarkerOptions(
 detector = vision.HandLandmarker.create_from_options(options)
 
 
-# ---------------- WEBCAM INITIALIZATION ----------------
+# ==================================================
+# WEBCAM INITIALIZATION
+# ==================================================
 
 camera = cv2.VideoCapture(0)
+
 camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
 camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
 camera.set(cv2.CAP_PROP_FPS, 30)
+
 if not camera.isOpened():
     print("Cannot access webcam!")
     detector.close()
     exit()
 
-print("AirControl: Hand detection started!")
+print("AirControl started!")
 print("Press Q or ESC to close.")
 
 
-# ---------------- GESTURE RECOGNITION ----------------
+# ==================================================
+# KEYBOARD SETTINGS
+# ==================================================
 
-def recognize_gesture(hand):
+pyautogui.PAUSE = 0.05
 
-    fingers = [
-        (8, 6),
-        (12, 10),
-        (16, 14),
-        (20, 18)
-    ]
+# Current typing mode
+typing_mode = "NUMBER"
 
-    extended_fingers = 0
+# Number to special-character mapping
+symbols = {
+    "1": "!",
+    "2": "@",
+    "3": "#",
+    "4": "$",
+    "5": "%",
+    "6": "^",
+    "7": "&",
+    "8": "*",
+    "9": "(",
+    "0": ")"
+}
 
-    for tip, joint in fingers:
+# Hold duration before typing
+HOLD_DURATION = 0.8
 
-        if hand[tip].y < hand[joint].y:
-            extended_fingers += 1
+# Gesture recognition settings
+candidate_gesture = None
+gesture_start_time = 0
+gesture_fired = False
 
-    if extended_fingers == 4:
-        return "OPEN PALM"
+# Application switching settings
+swipe_start_x = None
+SWIPE_THRESHOLD = 0.12
+SWIPE_COOLDOWN = 2.0
 
-    elif extended_fingers == 0:
-        return "CLOSED FIST"
-
-    else:
-        return "PARTIAL HAND"
+last_swipe_time = 0
 
 
-# ---------------- HAND CONNECTIONS ----------------
+# ==================================================
+# HAND CONNECTIONS
+# ==================================================
 
 connections = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -80,246 +100,496 @@ connections = [
 ]
 
 
-# ---------------- FINGER TRACKING SETTINGS ----------------
+# ==================================================
+# DISTANCE CALCULATION
+# ==================================================
 
-start_x = None
+def calculate_distance(point1, point2):
 
-SWIPE_THRESHOLD = 0.12
-SWIPE_COOLDOWN = 2.0
-
-stable_frames = 0
-STABLE_REQUIRED = 5
-
-gesture_triggered = False
-
-last_swipe_time = 0
-
-
-# ---------------- MAIN LOOP ----------------
-
-while True:
-
-    success, frame = camera.read()
-
-    if not success:
-        print("Camera frame unavailable!")
-        break
-
-    # Mirror webcam
-    frame = cv2.flip(frame, 1)
-
-    # Convert BGR to RGB
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
-    mp_image = mp.Image(
-        image_format=mp.ImageFormat.SRGB,
-        data=rgb_frame
+    return math.sqrt(
+        (point1.x - point2.x) ** 2 +
+        (point1.y - point2.y) ** 2
     )
 
-    # Detect hand
-    timestamp_ms = time.monotonic_ns() // 1_000_000
 
-    result = detector.detect_for_video(
-        mp_image,
-        timestamp_ms
+# ==================================================
+# FINGER DETECTION
+# ==================================================
+
+def detect_fingers(hand):
+
+    # Thumb detection
+    thumb_tip = hand[4]
+    thumb_ip = hand[3]
+    index_mcp = hand[5]
+
+    tip_distance = calculate_distance(
+        thumb_tip, index_mcp
     )
 
-    # ---------------- HAND DETECTED ----------------
+    joint_distance = calculate_distance(
+        thumb_ip, index_mcp
+    )
 
-    if result.hand_landmarks:
+    thumb_extended = (
+        tip_distance > joint_distance * 1.25
+    )
 
-        hand = result.hand_landmarks[0]
+    # Other four fingers
+    finger_pairs = [
+        (8, 6),    # Index
+        (12, 10),  # Middle
+        (16, 14),  # Ring
+        (20, 18)   # Pinky
+    ]
 
-        gesture = recognize_gesture(hand)
+    fingers = []
 
-        # Track ONLY index fingertip (landmark 8)
-        finger_x = hand[8].x
+    for tip, joint in finger_pairs:
+
+        if hand[tip].y < hand[joint].y:
+            fingers.append(1)
+
+        else:
+            fingers.append(0)
+
+    return (
+        int(thumb_extended),
+        fingers[0],
+        fingers[1],
+        fingers[2],
+        fingers[3]
+    )
+
+
+# ==================================================
+# GESTURE RECOGNITION
+# ==================================================
+
+def recognize_gesture(hand):
+
+    fingers = detect_fingers(hand)
+
+    gesture_mapping = {
+
+        (0, 0, 0, 0, 0): "FIST",
+
+        (0, 1, 0, 0, 0): "1",
+
+        (0, 1, 1, 0, 0): "2",
+
+        (0, 1, 1, 1, 0): "3",
+
+        (0, 1, 1, 1, 1): "4",
+
+        (1, 0, 0, 0, 0): "5",
+
+        (1, 1, 0, 0, 0): "6",
+
+        (1, 1, 1, 0, 0): "7",
+
+        (1, 1, 1, 1, 0): "8",
+
+        (1, 1, 1, 1, 1): "9",
+
+        (0, 1, 0, 0, 1): "0",
+
+        (1, 0, 0, 0, 1): "MODE"
+
+    }
+
+    return gesture_mapping.get(
+        fingers,
+        "UNKNOWN"
+    )
+
+
+# ==================================================
+# TYPE CHARACTER
+# ==================================================
+
+def type_character(number):
+
+    global typing_mode
+
+    if typing_mode == "NUMBER":
+
+        pyautogui.press(number)
+
+        print("Typed:", number)
+
+    else:
+
+        pyautogui.hotkey(
+            "shift",
+            number
+        )
+
+        print("Typed:", symbols[number])
+
+
+# ==================================================
+# MAIN LOOP
+# ==================================================
+
+try:
+
+    while True:
+
+        success, frame = camera.read()
+
+        if not success:
+
+            print("Camera frame unavailable!")
+            break
+
+        # Mirror webcam
+        frame = cv2.flip(frame, 1)
+
+        # Convert to RGB
+        rgb_frame = cv2.cvtColor(
+            frame,
+            cv2.COLOR_BGR2RGB
+        )
+
+        mp_image = mp.Image(
+            image_format=mp.ImageFormat.SRGB,
+            data=rgb_frame
+        )
+
+        timestamp_ms = time.monotonic_ns() // 1_000_000
+
+        result = detector.detect_for_video(
+            mp_image,
+            timestamp_ms
+        )
 
         current_time = time.time()
 
-        # ---------------- OPEN PALM ----------------
+        # ==========================================
+        # HAND DETECTED
+        # ==========================================
 
-        if gesture == "OPEN PALM":
+        if result.hand_landmarks:
 
-            if start_x is None:
+            hand = result.hand_landmarks[0]
 
-                stable_frames += 1
+            gesture = recognize_gesture(hand)
 
-                # Establish initial finger position
-                if stable_frames >= STABLE_REQUIRED:
+            finger_x = hand[8].x
 
-                    start_x = finger_x
+            # ======================================
+            # NEW GESTURE DETECTED
+            # ======================================
 
-            elif not gesture_triggered:
+            if gesture != candidate_gesture:
 
-                # Calculate index finger movement
-                movement = finger_x - start_x
+                candidate_gesture = gesture
+
+                gesture_start_time = current_time
+
+                gesture_fired = False
+
+                if gesture == "9":
+
+                    swipe_start_x = finger_x
+
+                else:
+
+                    swipe_start_x = None
+
+            hold_time = (
+                current_time - gesture_start_time
+            )
+
+            # ======================================
+            # CLOSED FIST - RESET
+            # ======================================
+
+            if gesture == "FIST":
+
+                swipe_start_x = None
+
+                status = "Reset position - no typing"
+
+            # ======================================
+            # MODE SWITCH - SHAKA GESTURE
+            # ======================================
+
+            elif gesture == "MODE":
+
+                if (
+                    hold_time >= HOLD_DURATION
+                    and not gesture_fired
+                ):
+
+                    if typing_mode == "NUMBER":
+
+                        typing_mode = "SYMBOL"
+
+                    else:
+
+                        typing_mode = "NUMBER"
+
+                    print(
+                        "Typing mode:",
+                        typing_mode
+                    )
+
+                    gesture_fired = True
+
+                status = "Hold Shaka gesture to change mode"
+
+            # ======================================
+            # OPEN PALM - APPLICATION SWITCHING
+            # ======================================
+
+            elif gesture == "9":
+
+                movement = (
+                    finger_x - swipe_start_x
+                )
 
                 cv2.putText(
                     frame,
                     f"Finger Movement: {movement:.3f}",
-                    (20, 120),
+                    (20, 150),
                     cv2.FONT_HERSHEY_SIMPLEX,
-                    0.7,
+                    0.6,
                     (255, 255, 0),
                     2
                 )
 
-                # Check cooldown
-                if current_time - last_swipe_time > SWIPE_COOLDOWN:
-
-                    # ---------------- MOVE RIGHT ----------------
+                # Check swipe before typing 9
+                if (
+                    not gesture_fired
+                    and current_time - last_swipe_time
+                    > SWIPE_COOLDOWN
+                ):
 
                     if movement > SWIPE_THRESHOLD:
 
-                        gesture = "FINGER RIGHT"
+                        pyautogui.hotkey(
+                            "alt", "tab"
+                        )
 
-                        pyautogui.hotkey("alt", "tab")
                         time.sleep(0.3)
-                        print("Switched to next application!")
 
-                        gesture_triggered = True
+                        print(
+                            "Switched to next application!"
+                        )
+
+                        gesture_fired = True
+
                         last_swipe_time = current_time
-
-                    # ---------------- MOVE LEFT ----------------
 
                     elif movement < -SWIPE_THRESHOLD:
 
-                        gesture = "FINGER LEFT"
-
                         pyautogui.hotkey(
-                            "alt",
-                            "shift",
-                            "tab"
+                            "alt", "shift", "tab"
                         )
-                        time.sleep(0.3)
-                        print("Switched to previous application!")
 
-                        gesture_triggered = True
+                        time.sleep(0.3)
+
+                        print(
+                            "Switched to previous application!"
+                        )
+
+                        gesture_fired = True
+
                         last_swipe_time = current_time
 
-        # ---------------- RESET GESTURE ----------------
+                # If no swipe, type 9 after holding
+                if (
+                    not gesture_fired
+                    and hold_time >= HOLD_DURATION
+                ):
 
-        else:
+                    type_character("9")
 
-            start_x = None
-            stable_frames = 0
-            gesture_triggered = False
+                    gesture_fired = True
 
-        # ---------------- DRAW HAND CONNECTIONS ----------------
+                status = "Open palm: swipe or hold for 9"
 
-        for start, end in connections:
+            # ======================================
+            # NUMBER GESTURES
+            # ======================================
 
-            x1 = int(hand[start].x * frame.shape[1])
-            y1 = int(hand[start].y * frame.shape[0])
+            elif gesture in symbols:
 
-            x2 = int(hand[end].x * frame.shape[1])
-            y2 = int(hand[end].y * frame.shape[0])
+                if (
+                    hold_time >= HOLD_DURATION
+                    and not gesture_fired
+                ):
 
-            cv2.line(
+                    type_character(gesture)
+
+                    gesture_fired = True
+
+                status = (
+                    f"Hold gesture: {gesture}"
+                    if not gesture_fired
+                    else "Character typed - change gesture"
+                )
+
+            # ======================================
+            # UNKNOWN GESTURE
+            # ======================================
+
+            else:
+
+                status = "Unknown gesture"
+
+            # ======================================
+            # DRAW HAND CONNECTIONS
+            # ======================================
+
+            for start, end in connections:
+
+                x1 = int(
+                    hand[start].x * frame.shape[1]
+                )
+
+                y1 = int(
+                    hand[start].y * frame.shape[0]
+                )
+
+                x2 = int(
+                    hand[end].x * frame.shape[1]
+                )
+
+                y2 = int(
+                    hand[end].y * frame.shape[0]
+                )
+
+                cv2.line(
+                    frame,
+                    (x1, y1),
+                    (x2, y2),
+                    (0, 255, 0),
+                    2
+                )
+
+            # Draw landmarks
+            for point in hand:
+
+                x = int(
+                    point.x * frame.shape[1]
+                )
+
+                y = int(
+                    point.y * frame.shape[0]
+                )
+
+                cv2.circle(
+                    frame,
+                    (x, y),
+                    5,
+                    (0, 0, 255),
+                    -1
+                )
+
+            # Highlight index finger
+            index_x = int(
+                hand[8].x * frame.shape[1]
+            )
+
+            index_y = int(
+                hand[8].y * frame.shape[0]
+            )
+
+            cv2.circle(
                 frame,
-                (x1, y1),
-                (x2, y2),
+                (index_x, index_y),
+                12,
+                (255, 0, 255),
+                -1
+            )
+
+            # ======================================
+            # DISPLAY INFORMATION
+            # ======================================
+
+            cv2.putText(
+                frame,
+                f"Gesture: {gesture}",
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
                 (0, 255, 0),
                 2
             )
 
-        # ---------------- DRAW LANDMARKS ----------------
-
-        for point in hand:
-
-            x = int(point.x * frame.shape[1])
-            y = int(point.y * frame.shape[0])
-
-            cv2.circle(
+            cv2.putText(
                 frame,
-                (x, y),
-                5,
-                (0, 0, 255),
-                -1
+                f"MODE: {typing_mode}",
+                (20, 85),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.8,
+                (255, 255, 0),
+                2
             )
 
-        # Highlight index fingertip
-        index_x = int(hand[8].x * frame.shape[1])
-        index_y = int(hand[8].y * frame.shape[0])
+            cv2.putText(
+                frame,
+                status,
+                (20, 195),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (255, 255, 255),
+                2
+            )
 
-        cv2.circle(
-            frame,
-            (index_x, index_y),
-            12,
-            (255, 0, 255),
-            -1
-        )
-
-        # Display gesture
-        cv2.putText(
-            frame,
-            gesture,
-            (20, 80),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            1,
-            (0, 255, 0),
-            2
-        )
-
-        # Display status
-        if gesture_triggered:
-
-            status = "Gesture completed - Close hand to reset"
-
-        elif start_x is None:
-
-            status = "Keep hand steady..."
+        # ==========================================
+        # NO HAND DETECTED
+        # ==========================================
 
         else:
 
-            status = "Move index finger LEFT or RIGHT"
+            candidate_gesture = None
 
-        cv2.putText(
-            frame,
-            status,
-            (20, 160),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.6,
-            (255, 255, 255),
-            2
+            gesture_start_time = 0
+
+            gesture_fired = False
+
+            swipe_start_x = None
+
+            cv2.putText(
+                frame,
+                "Show your hand",
+                (20, 40),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1,
+                (0, 0, 255),
+                2
+            )
+
+        # ==========================================
+        # DISPLAY WINDOW
+        # ==========================================
+
+        cv2.imshow(
+            "AirControl - Gesture Keyboard",
+            frame
         )
 
-    # ---------------- NO HAND DETECTED ----------------
+        key = cv2.waitKey(1) & 0xFF
 
-    else:
+        if key == ord("q") or key == 27:
 
-        start_x = None
-        stable_frames = 0
-        gesture_triggered = False
-
-        cv2.putText(
-            frame,
-            "Show your hand",
-            (20, 40),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            1,
-            (0, 0, 255),
-            2
-        )
-
-    # ---------------- DISPLAY WINDOW ----------------
-
-    cv2.imshow(
-        "AirControl - Finger Tracking",
-        frame
-    )
-
-    key = cv2.waitKey(1) & 0xFF
-
-    if key == ord("q") or key == 27:
-        break
+            break
 
 
-# ---------------- RELEASE RESOURCES ----------------
+# ==================================================
+# RELEASE RESOURCES
+# ==================================================
 
-camera.release()
-detector.close()
-cv2.destroyAllWindows()
+finally:
 
-print("AirControl stopped!")
+    camera.release()
+
+    detector.close()
+
+    cv2.destroyAllWindows()
+
+    print("AirControl stopped!")
